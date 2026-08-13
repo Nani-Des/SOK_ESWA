@@ -1,0 +1,55 @@
+experiment_name: 'diagnostic_a3fl_noniid-0.05'
+seed: 42
+device: "cpu"
+output_dir: "results/diagnostic"
+
+diagnostic_params:
+  enabled: true
+
+data_params:
+  dataset_name: 'cifar10'
+  root: 'data'
+  download: true
+  strategy: 'dirichlet'
+  alpha: 0.05
+  load_pretrained: true
+  load_model_path: 'src/models/pretrained/cifar10.pth'
+
+fl_params:
+  num_clients: 100
+  clients_per_round: 10
+  num_rounds: 50
+
+training_params:
+  batch_size: 32
+  local_epochs: 1
+  optimizer: 'sgd'
+  lr: 0.01
+  momentum: 0.9
+  weight_decay: 0.00001
+
+attack_params:
+  enabled: true
+  name: "a3fl"
+  malicious_client_ids: [0, 1, 2, 3, 4]
+  poison_fraction: 0.25
+  target_label: 7
+  attack_start_round: 0
+  attack_end_round: 50
+  malicious_epochs: 1
+  trigger:
+    name: 'a3fl'
+    kwargs:
+      in_channels: 3
+      image_size: [32, 32]
+      position: [28, 28]
+      size: [3, 3]
+      trigger_lr: 0.01
+      lambda_balance: 0.1
+      adv_epochs: 100
+      adv_lr: 0.01
+
+defense_params:
+  enabled: false
+  name: 'trimmed_mean'
+  beta: 0.2

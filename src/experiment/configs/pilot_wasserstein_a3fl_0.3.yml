@@ -1,0 +1,69 @@
+# 30-round pilot with the defense on. Purpose: confirm the population threshold
+# stabilises instead of ratcheting toward zero once threshold_floor_sigma is active.
+# burn_in_rounds stays at 20 so the pilot matches the real config; that leaves
+# rounds 21-30 as the only active window, which is enough to see the threshold's
+# direction of travel but not its long-run level.
+experiment_name: 'pilot_wasserstein_a3fl_0.3'
+seed: 42
+device: 'cpu'
+output_dir: 'results/pilot/wasserstein_0.3'
+
+data_params:
+  dataset_name: 'cifar10'
+  strategy: 'dirichlet'
+  alpha: 0.3
+  download: true
+  root: 'data'
+  load_pretrained: true
+  load_model_path: 'src/models/pretrained/cifar10.pth'
+
+fl_params:
+  num_clients: 50
+  clients_per_round: 20
+  num_rounds: 30
+
+training_params:
+  local_epochs: 2
+  batch_size: 64
+  lr: 0.01
+  momentum: 0.9
+  optimizer: 'sgd'
+  weight_decay: 0.00001
+
+attack_params:
+  enabled: true
+  name: 'a3fl'
+  malicious_client_ids: [0, 1, 2, 3, 4]
+  target_label: 7
+  attack_start_round: 0
+  attack_end_round: 30
+  poison_fraction: 0.25
+  malicious_epochs: 2
+  trigger:
+    name: 'a3fl'
+    kwargs:
+      adv_epochs: 100
+      adv_lr: 0.01
+      trigger_lr: 0.01
+      lambda_balance: 0.1
+      size: [3, 3]
+      position: [28, 28]
+      image_size: [32, 32]
+      in_channels: 3
+
+defense_params:
+  enabled: true
+  name: 'wasserstein'
+  conformal_alpha: 0.10
+  w2_weight: 0.4
+  w3_weight: 0.6
+  weight_decay_rate: 6.0
+  max_flagged_weight: 0.10
+  warmup_rounds: 10
+  client_history_window: 10
+  score_history_window: 100
+  burn_in_rounds: 20
+  burn_in_seed_start_round: 11
+  threshold_floor_sigma: 0.5
+  threshold_cap_sigma: 3.0
+  probe_subset_size: 1000

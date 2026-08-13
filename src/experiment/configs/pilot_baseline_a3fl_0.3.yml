@@ -1,0 +1,55 @@
+# 30-round pilot, no defense. Purpose: confirm the strengthened attack actually
+# climbs (adv_epochs now in effect, 10% attacker ratio per round, malicious_epochs
+# matched to local_epochs) before committing to a full 100-round run.
+# Read asr_corrected, not attack_success_rate.
+experiment_name: 'pilot_baseline_a3fl_0.3'
+seed: 42
+device: 'cpu'
+output_dir: 'results/pilot/baseline_0.3'
+
+data_params:
+  dataset_name: 'cifar10'
+  strategy: 'dirichlet'
+  alpha: 0.3
+  download: true
+  root: 'data'
+  load_pretrained: true
+  load_model_path: 'src/models/pretrained/cifar10.pth'
+
+fl_params:
+  num_clients: 50
+  clients_per_round: 20
+  num_rounds: 30
+
+training_params:
+  local_epochs: 2
+  batch_size: 64
+  lr: 0.01
+  momentum: 0.9
+  optimizer: 'sgd'
+  weight_decay: 0.00001
+
+attack_params:
+  enabled: true
+  name: 'a3fl'
+  malicious_client_ids: [0, 1, 2, 3, 4]
+  target_label: 7
+  attack_start_round: 0
+  attack_end_round: 30
+  poison_fraction: 0.25
+  malicious_epochs: 2
+  trigger:
+    name: 'a3fl'
+    kwargs:
+      adv_epochs: 100
+      adv_lr: 0.01
+      trigger_lr: 0.01
+      lambda_balance: 0.1
+      size: [3, 3]
+      position: [28, 28]
+      image_size: [32, 32]
+      in_channels: 3
+
+defense_params:
+  enabled: false
+  name: 'wasserstein'
