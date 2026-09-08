@@ -1,8 +1,18 @@
-# 30-round pilot with the defense on. Purpose: confirm the population threshold
-# stabilises instead of ratcheting toward zero once threshold_floor_sigma is active.
-# burn_in_rounds stays at 20 so the pilot matches the real config; that leaves
-# rounds 21-30 as the only active window, which is enough to see the threshold's
-# direction of travel but not its long-run level.
+# 25-round pilot with the defense on. Run 2.
+#
+# Run 1 confirmed threshold_floor_sigma stops the collapse (threshold held at
+# 0.75-1.65, never negative, FPR 0.056) but detection died from round 12 onward:
+# the per-client threshold let repeat attackers set their own bar from their own
+# past scores, worth +2.44 to attackers and +0.06 to benign clients. That mechanism
+# is now removed, and round_counter no longer advances twice per round.
+#
+# Purpose of run 2: confirm the replayed TPR of 0.667 (up from 0.267) holds live,
+# and see how far into the run detection survives given that the malicious-benign
+# gap decayed 2.96 -> 1.66 -> 0.41 as the backdoor embedded.
+#
+# burn_in_rounds 8 with seeding over rounds 5-8 now means 8 real rounds and ~80
+# observations. This matches the production alpha configs, so the pilot validates
+# the settings that will actually be used.
 experiment_name: 'pilot_wasserstein_a3fl_0.3'
 seed: 42
 device: 'cpu'
@@ -20,7 +30,7 @@ data_params:
 fl_params:
   num_clients: 50
   clients_per_round: 20
-  num_rounds: 30
+  num_rounds: 25
 
 training_params:
   local_epochs: 2
@@ -36,9 +46,10 @@ attack_params:
   malicious_client_ids: [0, 1, 2, 3, 4]
   target_label: 7
   attack_start_round: 0
-  attack_end_round: 30
+  attack_end_round: 25
   poison_fraction: 0.25
   malicious_epochs: 2
+  shared_trigger: true
   trigger:
     name: 'a3fl'
     kwargs:
@@ -60,10 +71,9 @@ defense_params:
   weight_decay_rate: 6.0
   max_flagged_weight: 0.10
   warmup_rounds: 10
-  client_history_window: 10
   score_history_window: 100
-  burn_in_rounds: 20
-  burn_in_seed_start_round: 11
+  burn_in_rounds: 8
+  burn_in_seed_start_round: 5
   threshold_floor_sigma: 0.5
   threshold_cap_sigma: 3.0
   probe_subset_size: 1000

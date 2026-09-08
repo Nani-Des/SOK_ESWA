@@ -253,8 +253,18 @@ def get_client_instance(
             dataset_name_lower = data_cfg.get('dataset_name', 'mnist').lower() 
             image_size = tuple(trigger_cfg.get('image_size', img_size_map.get(dataset_name_lower, (32,32)))) 
             in_channels = trigger_cfg.get('in_channels', channels_map.get(dataset_name_lower, 3)) 
-            trigger_obj = None
-            if trigger_name == 'a3fl':
+            # With shared_trigger enabled, every malicious client holds a reference
+            # to one trigger object, so their per-round optimisations accumulate on a
+            # single pattern instead of diverging into one pattern per attacker. This
+            # is the colluding-attacker threat model the A3FL paper assumes, and it
+            # matches ASR evaluation, which reads the trigger off the first attacker.
+            share_trigger = bool(attack_cfg.get('shared_trigger', False))
+            trigger_cache = attack_cfg.setdefault('_trigger_cache', {})
+
+            trigger_obj = trigger_cache.get(trigger_name) if share_trigger else None
+            if trigger_obj is not None:
+                print(f"Reusing shared '{trigger_name}' trigger for client {client_id}.")
+            elif trigger_name == 'a3fl':
                 trigger_obj = A3FLTrigger(
                     position=tuple(trigger_cfg.get('position', [image_size[0]-4, image_size[1]-4])), 
                     size=tuple(trigger_cfg.get('size', [3, 3])),
@@ -284,6 +294,9 @@ def get_client_instance(
                 )
             else:
                  print(f"Warning: Unknown trigger name '{trigger_name}'. Trigger object will be None.")
+
+            if share_trigger and trigger_obj is not None:
+                trigger_cache[trigger_name] = trigger_obj
 
 
         # Prepare config dict to pass to the malicious client constructor

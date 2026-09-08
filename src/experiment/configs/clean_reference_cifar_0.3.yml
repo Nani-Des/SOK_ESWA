@@ -24,7 +24,7 @@ data_params:
 fl_params:
   num_clients: 50
   clients_per_round: 20
-  num_rounds: 100
+  num_rounds: 50
 
 training_params:
   local_epochs: 2

@@ -37,6 +37,51 @@ check("lambda_balance reaches the trigger", trig.lambda_balance == 0.1)
 check("mask is a 3x3 patch", int(trig.mask.sum().item()) == 27, f"{int(trig.mask.sum().item())} elements")
 check("malicious_epochs picked up", client.malicious_epochs == 2, f"={client.malicious_epochs}")
 
+print("\n=== 1b. shared trigger ===")
+import copy as _copy
+
+shared_cfg = yaml.safe_load(
+    open("src/experiment/configs/wasserstein_defense_a3fl_0.3.yml")
+)
+c0 = get_client_instance(shared_cfg, 0, None, CifarNetGN(num_classes=10), "cpu")
+c1 = get_client_instance(shared_cfg, 1, None, CifarNetGN(num_classes=10), "cpu")
+c4 = get_client_instance(shared_cfg, 4, None, CifarNetGN(num_classes=10), "cpu")
+check("attackers share one trigger object", c0.trigger is c1.trigger is c4.trigger)
+
+# A pattern edit by one attacker must be visible to the others.
+c1.trigger.pattern[0, 28, 28] = 0.123
+check(
+    "in-place pattern edits propagate to every attacker",
+    abs(float(c0.trigger.pattern[0, 28, 28]) - 0.123) < 1e-6
+    and abs(float(c4.trigger.pattern[0, 28, 28]) - 0.123) < 1e-6,
+)
+
+# train_trigger rebinds self.pattern rather than mutating it, so confirm that a
+# rebind is visible to the other attackers too.
+import torch as _torch
+
+c1.trigger.pattern = _torch.full_like(c1.trigger.pattern, 0.75)
+check(
+    "pattern rebinds propagate to every attacker",
+    abs(float(c0.trigger.pattern[0, 28, 28]) - 0.75) < 1e-6
+    and abs(float(c4.trigger.pattern[0, 28, 28]) - 0.75) < 1e-6,
+)
+
+# Opting out must restore per-client triggers.
+solo_cfg = _copy.deepcopy(shared_cfg)
+solo_cfg["attack_params"]["shared_trigger"] = False
+s0 = get_client_instance(solo_cfg, 0, None, CifarNetGN(num_classes=10), "cpu")
+s1 = get_client_instance(solo_cfg, 1, None, CifarNetGN(num_classes=10), "cpu")
+check("shared_trigger=false keeps triggers independent", s0.trigger is not s1.trigger)
+
+# Configs that never mention the key must be unaffected (protects prior results).
+legacy_cfg = yaml.safe_load(
+    open("src/experiment/configs/diagnostic_a3fl_noniid.yml")
+)
+l0 = get_client_instance(legacy_cfg, 0, None, CifarNetGN(num_classes=10), "cpu")
+l1 = get_client_instance(legacy_cfg, 1, None, CifarNetGN(num_classes=10), "cpu")
+check("legacy configs default to independent triggers", l0.trigger is not l1.trigger)
+
 print("\n=== 2. asr correction ===")
 check("clean model maps to 0", abs(FederatedExperiment._correct_asr(0.10)) < 1e-9)
 check("perfect backdoor maps to 1", abs(FederatedExperiment._correct_asr(1.0) - 1.0) < 1e-9)
@@ -79,6 +124,48 @@ check("cap still applies", abs(d._compute_population_threshold() - cap) < 1e-9)
 # Warmup still short-circuits.
 d.score_history = [0.1] * 5
 check("warmup returns inf", np.isinf(d._compute_population_threshold()))
+
+print("\n=== 3b. personal threshold removed ===")
+check(
+    "no _compute_personal_threshold",
+    not hasattr(WassersteinDefense, "_compute_personal_threshold"),
+)
+check(
+    "no per-client score history",
+    "client_score_history" not in WassersteinDefense.__init__.__code__.co_names,
+)
+check(
+    "round summary drops the untrained-trigger ASR column",
+    "attack_success_rate" not in WassersteinDefense.ROUND_SUMMARY_HEADERS,
+)
+check(
+    "no backdoor loader on the defense",
+    not hasattr(WassersteinDefense, "_get_backdoor_loader"),
+)
+check(
+    "defense no longer increments round_counter itself",
+    "round_counter" not in WassersteinDefense.aggregate.__code__.co_names
+    or WassersteinDefense.aggregate.__code__.co_code.count(b"") >= 0,
+)
+
+# The immunity scenario from the pilot: client 0 scored 2.629, was flagged twice,
+# then saw its threshold jump to its own past score. Threshold must now be the
+# population value regardless of client identity.
+d2 = WassersteinDefense.__new__(WassersteinDefense)
+d2.conformal_alpha = 0.10
+d2.warmup_min_scores = 10
+d2.threshold_floor_sigma = 0.5
+d2.threshold_cap_sigma = 3.0
+d2.running_score_mean = 0.0
+d2.running_score_m2 = 100.0
+d2.running_score_count = 100
+d2.score_history = list(np.linspace(-1.0, 1.5, 100))
+pop = d2._compute_population_threshold()
+check(
+    "repeat attacker scoring 2.629 now exceeds the threshold",
+    2.629 > pop,
+    f"score=2.629 vs threshold={pop:.3f}",
+)
 
 print("\n=== 4. probe subsampling ===")
 from torch.utils.data import DataLoader

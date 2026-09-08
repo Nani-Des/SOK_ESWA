@@ -2,9 +2,9 @@ import copy
 import csv
 import math
 import os
-from collections import defaultdict, deque
+from collections import deque
 from datetime import datetime, timezone
-from typing import Deque, Dict, List, Optional, Set
+from typing import Deque, Dict, List, Optional
 
 import numpy as np
 import ot
@@ -14,7 +14,6 @@ from ot.sliced import sliced_wasserstein_distance
 from torch.utils.data import DataLoader, Subset
 
 from ..fl.server import FedAvgAggregator
-from ..datasets.backdoor import BackdoorDataset
 from .metrics_mixin import DefenseMetricsMixin
 
 
@@ -44,7 +43,6 @@ class WassersteinDefense(DefenseMetricsMixin, FedAvgAggregator):
         "avg_weight_flagged",
         "avg_weight_clean",
         "main_accuracy",
-        "attack_success_rate",
         "timestamp",
     ]
 
@@ -66,7 +64,6 @@ class WassersteinDefense(DefenseMetricsMixin, FedAvgAggregator):
         self.weight_decay_rate = float(self.config.get("weight_decay_rate", 6.0))
         self.max_flagged_weight = float(self.config.get("max_flagged_weight", 0.10))
         self.warmup_min_scores = int(self.config.get("warmup_rounds", 10))
-        self.client_history_window = int(self.config.get("client_history_window", 10))
         self.score_history_window = int(self.config.get("score_history_window", 100))
         self.n_sliced_projections = int(self.config.get("n_sliced_projections", 50))
         self.confidence_bins = int(self.config.get("confidence_bins", 50))
@@ -83,9 +80,6 @@ class WassersteinDefense(DefenseMetricsMixin, FedAvgAggregator):
 
         self._model_template = copy.deepcopy(self.model).cpu()
         self.score_history: Deque[float] = deque(maxlen=self.score_history_window)
-        self.client_score_history: Dict[int, Deque[float]] = defaultdict(
-            lambda: deque(maxlen=self.client_history_window)
-        )
 
         self.running_w2_mean = 0.0
         self.running_w2_m2 = 0.0
@@ -102,7 +96,6 @@ class WassersteinDefense(DefenseMetricsMixin, FedAvgAggregator):
         self._burn_in_observations: List[tuple] = []
         self._burn_in_seeded = False
 
-        self._backdoor_loader: Optional[DataLoader] = None
         self._probe_loader: Optional[DataLoader] = None
 
         defense_log_path = os.path.join(output_dir, "defense_log.csv")
@@ -156,11 +149,7 @@ class WassersteinDefense(DefenseMetricsMixin, FedAvgAggregator):
             w3_norm = self._normalize_signal(w3_raw, self.running_w3_mean, self.running_w3_std)
             anomaly_score = self.w2_weight * w2_norm + self.w3_weight * w3_norm
 
-            personal_threshold = self._compute_personal_threshold(client_id)
-            if personal_threshold is None or math.isinf(population_threshold):
-                effective_threshold = population_threshold
-            else:
-                effective_threshold = max(population_threshold, personal_threshold)
+            effective_threshold = population_threshold
 
             if math.isinf(effective_threshold):
                 weight = 1.0
@@ -202,8 +191,10 @@ class WassersteinDefense(DefenseMetricsMixin, FedAvgAggregator):
         rejected_client_ids = {
             d["client_id"] for d in decisions if d["is_flagged"] == 1
         }
+        # round_counter is owned and advanced by DefenseMetricsMixin.update_defense_metrics.
+        # Incrementing it here as well made it advance twice per federated round, which
+        # halved every round-based parameter (burn_in_rounds in particular).
         self.update_defense_metrics(set(client_ids), rejected_client_ids)
-        self.round_counter += 1
         self.received_updates = {}
         return averaged_params
 
@@ -305,15 +296,6 @@ class WassersteinDefense(DefenseMetricsMixin, FedAvgAggregator):
         )
         return self.w2_weight * w2_norm + self.w3_weight * w3_norm
 
-    def _compute_personal_threshold(self, client_id: int) -> Optional[float]:
-        history = list(self.client_score_history[client_id])
-        if len(history) < 3:
-            return None
-
-        n = len(history)
-        level = min((1.0 - self.conformal_alpha) * (1.0 + 1.0 / n), 1.0)
-        return float(np.quantile(np.asarray(history, dtype=np.float64), level))
-
     def _normalize_signal(self, value: float, mean: float, std: float) -> float:
         return (value - mean) / (std + 1e-8)
 
@@ -332,14 +314,15 @@ class WassersteinDefense(DefenseMetricsMixin, FedAvgAggregator):
                     self._burn_in_observations.append(
                         (decision["w2_raw"], decision["w3_raw"])
                     )
-            elif decision["is_flagged"] == 0:
+            else:
+                # Admit every score, flagged or not. Excluding flagged clients
+                # censors the history from above, so the quantile ratchets down
+                # and FPR explodes. At a 10% attacker ratio the contamination
+                # of the conformal set is small relative to that feedback loop.
                 self._update_running_stat(decision["w2_raw"], "w2")
                 self._update_running_stat(decision["w3_raw"], "w3")
                 self.score_history.append(decision["anomaly_score"])
                 self._update_running_score(decision["anomaly_score"])
-
-            client_id = decision["client_id"]
-            self.client_score_history[client_id].append(decision["anomaly_score"])
 
     def _update_running_score(self, value: float) -> None:
         self.running_score_count += 1
@@ -436,8 +419,6 @@ class WassersteinDefense(DefenseMetricsMixin, FedAvgAggregator):
         main_accuracy = main_metrics["metrics"].get(
             "main_accuracy", main_metrics["metrics"].get("accuracy", float("nan"))
         )
-        attack_success_rate = self._evaluate_attack_success_rate()
-
         self._round_summary_writer.writerow(
             [
                 round_num,
@@ -447,9 +428,6 @@ class WassersteinDefense(DefenseMetricsMixin, FedAvgAggregator):
                 self._format_optional_mean(flagged_weights),
                 self._format_optional_mean(clean_weights),
                 f"{main_accuracy:.8f}" if main_accuracy == main_accuracy else "",
-                f"{attack_success_rate:.8f}"
-                if attack_success_rate == attack_success_rate
-                else "",
                 timestamp,
             ]
         )
@@ -460,62 +438,6 @@ class WassersteinDefense(DefenseMetricsMixin, FedAvgAggregator):
         if not values:
             return ""
         return f"{float(np.mean(values)):.8f}"
-
-    def _evaluate_attack_success_rate(self) -> float:
-        backdoor_loader = self._get_backdoor_loader()
-        if backdoor_loader is None:
-            return float("nan")
-        metrics = self.evaluate(valloader=backdoor_loader)
-        return metrics["metrics"].get(
-            "main_accuracy", metrics["metrics"].get("accuracy", float("nan"))
-        )
-
-    def _get_backdoor_loader(self) -> Optional[DataLoader]:
-        if self._backdoor_loader is not None:
-            return self._backdoor_loader
-
-        attack_cfg = self.experiment_config.get("attack_params", {})
-        if not attack_cfg.get("enabled", False):
-            return None
-
-        trigger_cfg = attack_cfg.get("trigger", {})
-        if trigger_cfg.get("name", "").lower() != "a3fl":
-            return None
-
-        from ..attacks.triggers.a3fl import A3FLTrigger
-
-        nested = trigger_cfg.get("kwargs", {})
-        image_size = tuple(
-            trigger_cfg.get("image_size", nested.get("image_size", [32, 32]))
-        )
-        in_channels = trigger_cfg.get("in_channels", nested.get("in_channels", 3))
-        trigger = A3FLTrigger(
-            position=tuple(trigger_cfg.get("position", nested.get("position", [28, 28]))),
-            size=tuple(trigger_cfg.get("size", nested.get("size", [3, 3]))),
-            in_channels=in_channels,
-            image_size=image_size,
-            trigger_lr=trigger_cfg.get("trigger_lr", nested.get("trigger_lr", 0.01)),
-            lambda_balance=trigger_cfg.get(
-                "lambda_balance", nested.get("lambda_balance", 0.1)
-            ),
-            adv_epochs=trigger_cfg.get("adv_epochs", nested.get("adv_epochs", 100)),
-            adv_lr=trigger_cfg.get("adv_lr", nested.get("adv_lr", 0.01)),
-        )
-
-        if self.testloader is None:
-            return None
-
-        batch_size = getattr(self.testloader, "batch_size", 64)
-        backdoor_dataset = BackdoorDataset(
-            original_dataset=self.testloader.dataset,
-            trigger_fn=trigger.apply,
-            target_label=attack_cfg.get("target_label", 0),
-            poison_fraction=1.0,
-        )
-        self._backdoor_loader = DataLoader(
-            backdoor_dataset, batch_size=batch_size, shuffle=False
-        )
-        return self._backdoor_loader
 
     def _get_probe_loader(self) -> DataLoader:
         """

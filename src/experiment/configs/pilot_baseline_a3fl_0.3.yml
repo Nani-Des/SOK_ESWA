@@ -1,11 +1,11 @@
-# 30-round pilot, no defense. Purpose: confirm the strengthened attack actually
-# climbs (adv_epochs now in effect, 10% attacker ratio per round, malicious_epochs
-# matched to local_epochs) before committing to a full 100-round run.
+# 30-round no-defense baseline with the shared trigger. Compare asr_corrected
+# against the 25-round defense pilot (results/pilot/wasserstein_0.3). The
+# 17-round independent-trigger archive is kept separately and is not this run.
 # Read asr_corrected, not attack_success_rate.
-experiment_name: 'pilot_baseline_a3fl_0.3'
+experiment_name: 'pilot_baseline_a3fl_0.3_shared'
 seed: 42
 device: 'cpu'
-output_dir: 'results/pilot/baseline_0.3'
+output_dir: 'results/pilot/baseline_0.3_shared'
 
 data_params:
   dataset_name: 'cifar10'
@@ -38,6 +38,7 @@ attack_params:
   attack_end_round: 30
   poison_fraction: 0.25
   malicious_epochs: 2
+  shared_trigger: true
   trigger:
     name: 'a3fl'
     kwargs:
